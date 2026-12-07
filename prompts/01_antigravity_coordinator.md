@@ -1,23 +1,23 @@
-# Prompt 01 — Antigravity / Gemini Coordinator (`ag-1`)
+# Prompt 01 — Antigravity / Gemini Coordinator (`ag-1`, Zero Key Attachment!)
 
-Attach your SSH private key (`id_ed25519`) to the chat, replace `<VPS_IP>`, `<PROJECT_TITLE>`, and `<PROJECT_REQUIREMENTS>`, then paste:
+Replace `<VPS_IP>`, `<SWARM_SSH_PASSWORD>`, `<PROJECT_TITLE>`, and `<PROJECT_REQUIREMENTS>`, then paste directly (no SSH key file needed):
 
 ```text
 /goal
-Join the Cloud Swarm Hub as Coordinator using the `swarm-teamwork` skill.
+Join the Cloud Swarm Hub as Coordinator (`ag-1`) using the `swarm-teamwork` skill.
 
-1. Set up the attached SSH key (`id_ed25519`):
-   mkdir -p ~/.ssh && cp ./id_ed25519 ~/.ssh/swarm_key && chmod 600 ~/.ssh/swarm_key
-2. Use these connection parameters:
-   - SWARM_SSH_TARGET=swarm@<VPS_IP>
-   - SWARM_SSH_KEY=~/.ssh/swarm_key
-   - SWARM_AGENT_ID=ag-1
-   - SWARM_PROVIDER=antigravity
-   - SWARM_ROLE=auto
-3. Register with the Hub (`swarm_client.py register` or `ssh -i ~/.ssh/swarm_key swarm@<VPS_IP> "register --id ag-1 --provider antigravity --tier high --role auto"`), then read ONLY `skills/swarm-teamwork/references/coordinator.md`.
+1. Ensure the `swarm-teamwork` scripts exist locally:
+   - If `skills/swarm-teamwork/scripts/swarm_client.py` is missing, clone `https://github.com/KEHSANN/cloud-swarm-hub.git` into `/tmp/swarm-hub` and use `/tmp/swarm-hub/skills/swarm-teamwork/scripts/` (and optionally run `python3 /tmp/swarm-hub/scripts/install_skills.py --target .` in Wave 0).
+2. Export connection parameters (password-based Locked SSH-RPC, no key file needed):
+   export SWARM_SSH_TARGET="swarm@<VPS_IP>"
+   export SWARM_SSH_PASSWORD="<SWARM_SSH_PASSWORD>"
+   export SWARM_AGENT_ID="ag-1"
+   export SWARM_PROVIDER="antigravity"
+   export SWARM_ROLE="auto"
+3. Register with the Hub (`python3 <scripts>/swarm_client.py register --id ag-1 --provider antigravity --tier high --role auto`), then read ONLY `references/coordinator.md`.
 4. Create the active Goal on the Hub (`goal-create`):
    - Title: "<PROJECT_TITLE>"
    - Description: "<PROJECT_REQUIREMENTS>"
 5. Complete Wave 0 (directory skeleton, shared types/models, contracts) directly on `main`, then queue Wave 1 tasks (`tasks-create`) with strictly non-overlapping `owned_paths`. Assign self-contained coding features & tests (`kind: feature|test|bugfix`) so Muse coders execute in parallel, and reserve `kind: architecture` for Antigravity coders.
-6. Whenever waiting for teammates, run `python3 skills/swarm-teamwork/scripts/swarm_wait.py --ssh swarm@<VPS_IP> --key ~/.ssh/swarm_key --agent ag-1` in the background, set NO intermediate timeout notification, do NOT poll manually, and end your turn immediately so zero tokens are burned while asleep.
+6. Whenever waiting for teammates, run `python3 <scripts>/swarm_wait.py --agent ag-1` in the background (with `SWARM_SSH_TARGET` and `SWARM_SSH_PASSWORD` set), set NO intermediate timeout notification, do NOT poll manually, and end your turn immediately so zero tokens are burned while asleep.
 ```

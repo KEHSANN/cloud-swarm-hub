@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Zero-token reactive wakeup listener for Antigravity Web (/goal) & Gemini sessions.
 
+Supports Locked SSH-RPC via Password (SWARM_SSH_PASSWORD, zero key attachment needed!),
+SSH key (SWARM_SSH_KEY), or HTTP (SWARM_HUB_URL).
+
 Key anti-token-burn guarantee:
 - Stays completely silent while waiting (LLM remains asleep = 0 tokens consumed).
 - Silently absorbs transient SSH drops (rc=255), NAT timeouts, and brief HTTP hiccups
@@ -17,17 +20,26 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from swarm_client import _write_askpass, build_ssh_command_and_env  # noqa: E402
 
 
 def _poll_once_ssh(
     agent_id: str,
     target: str,
     key: str | None,
+    password: str | None,
     port: int,
     mode: str,
     include_workspace: bool,
@@ -47,32 +59,25 @@ def _poll_once_ssh(
     if include_workspace:
         gate_args.append("--include-workspace")
 
-    cmd = [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=3",
-        "-p",
-        str(port),
-    ]
-    if key:
-        cmd.extend(["-i", key])
-    cmd.append(target)
-    cmd.append(" ".join(shlex.quote(a) for a in gate_args))
-
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=poll_timeout + 25,
-    )
+    remote_cmd = " ".join(shlex.quote(a) for a in gate_args)
+    with tempfile.TemporaryDirectory(prefix="swarm_wait_") as td:
+        askpass = _write_askpass(Path(td)) if (password and not key) else None
+        cmd, env = build_ssh_command_and_env(
+            target=target,
+            remote_cmd=remote_cmd,
+            key=key,
+            password=password,
+            port=port,
+            askpass_script=askpass,
+        )
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=poll_timeout + 25,
+            start_new_session=bool(password and not key),
+        )
     if proc.returncode != 0:
         raise ConnectionError(f"ssh exit {proc.returncode}: {proc.stderr.strip()}")
     raw = proc.stdout.strip()
@@ -110,6 +115,7 @@ def wait_until_actionable(
     agent_id: str,
     ssh_target: str | None = None,
     ssh_key: str | None = None,
+    ssh_password: str | None = None,
     ssh_port: int = 22,
     hub_url: str | None = None,
     token: str = "dev-swarm-token",
@@ -133,6 +139,7 @@ def wait_until_actionable(
                     agent_id=agent_id,
                     target=ssh_target,
                     key=ssh_key,
+                    password=ssh_password,
                     port=ssh_port,
                     mode=mode,
                     include_workspace=include_workspace,
@@ -167,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zero-token reactive wakeup listener for Swarm agents.")
     parser.add_argument("--agent", default=os.environ.get("SWARM_AGENT_ID", ""), required=False)
     parser.add_argument("--ssh", default=os.environ.get("SWARM_SSH_TARGET", ""))
+    parser.add_argument("--password", default=os.environ.get("SWARM_SSH_PASSWORD", ""))
     parser.add_argument("--key", default=os.environ.get("SWARM_SSH_KEY", ""))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SWARM_SSH_PORT", "22")))
     parser.add_argument("--hub-url", default=os.environ.get("SWARM_HUB_URL", ""))
@@ -183,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         agent_id=args.agent,
         ssh_target=args.ssh or None,
         ssh_key=args.key or None,
+        ssh_password=args.password or None,
         ssh_port=args.port,
         hub_url=args.hub_url or None,
         token=args.token,

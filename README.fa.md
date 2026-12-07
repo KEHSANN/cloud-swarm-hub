@@ -65,42 +65,28 @@ flowchart TD
 
 > **سریع‌ترین روش (راه‌اندازی ۱۰۰٪ خودکار با ۱ پرامپت):** اگر می‌خواهی خود هوش مصنوعی در ابتدای یک چت جدید به‌طور خودکار کل VPS را نصب، قفل امنیتی SSH را تست، لینک مخفی داشبورد را آماده و تیم Swarm را روشن کند، کافی است کلید SSH سرورت را پیوست کنی و پرامپت آماده [`prompts/00_auto_bootstrap_vps.md`](prompts/00_auto_bootstrap_vps.md) را بفرستی!
 
-### قدم ۱ — ساخت کلید SSH اختصاصی ایجنت‌ها (فقط ۱ بار)
-روی سیستم خودت یک جفت کلید SSH مخصوص ایجنت‌ها بساز (کلید خصوصی را هیچ‌وقت در Git کامیت نکن):
-
-</div>
-
-```bash
-ssh-keygen -t ed25519 -f ./swarm_agent_key -N "" -C "cloud-swarm-agent"
-```
-
-<div dir="rtl">
-
-این دستور دو فایل می‌سازد: `swarm_agent_key` (برای پیوست در چت ایجنت‌ها) و `swarm_agent_key.pub` (برای مجاز کردن روی VPS).
-
-### قدم ۲ — نصب هسته مرکزی روی VPS لینوکس (۵ دقیقه)
-روی هر VPS سبک دبیان یا اوبونتو (بدون GPU و بدون نیاز به دامنه/SSL) اجرا می‌شود:
+### قدم ۱ — نصب هسته مرکزی روی VPS لینوکس (۵ دقیقه — با رمز رندوم خودکار برای ایجنت‌ها)
+روی هر VPS سبک دبیان یا اوبونتو (بدون GPU و بدون نیاز به دامنه/SSL) اجرا می‌شود. اسکریپت نصب به‌طور خودکار `SWARM_API_TOKEN`، لینک مخفی `SWARM_DASHBOARD_PATH` و یک رمز رندوم ۲۴ کاراکتری `SWARM_SSH_PASSWORD` **فقط برای یوزر قفل‌شده `swarm`** می‌سازد (در `/etc/ssh/sshd_config.d/99-swarm.conf` با `Match User swarm` و `ForceCommand` — یعنی لاگین `root`/ادمین همچنان فقط با کلید می‌ماند و ایجنت‌ها هیچ دسترسی شلی ندارند و دیگر نیازی به پیوست کردن کلید SSH در چت‌های بعدی نیست!):
 
 </div>
 
 ```bash
 git clone https://github.com/KEHSANN/cloud-swarm-hub.git
 cd cloud-swarm-hub
-bash deploy/install_vps.sh --agent-pubkey /path/to/swarm_agent_key.pub
+bash deploy/install_vps.sh --host 0.0.0.0 --port 80
 ```
 
 <div dir="rtl">
 
-تست اتصال و تست امنیتی قفل SSH:
+مشاهده رمز رندوم، لینک داشبورد و توکن روی VPS و تست اتصال بدون کلید SSH:
 
 </div>
 
 ```bash
-# باید {"status": "ok", ...} برگرداند:
-ssh -i ./swarm_agent_key swarm@<VPS_IP> ping
+sudo grep -E '^(SWARM_DASHBOARD_PATH|SWARM_API_TOKEN|SWARM_SSH_PASSWORD)=' /opt/swarm/.env
 
-# تست امنیتی: هر دستور شل آزاد باید با کد 126 (forbidden) رد شود:
-ssh -i ./swarm_agent_key swarm@<VPS_IP> "ls /etc"
+# تست اتصال با رمز رندوم (باید {"status": "ok", ...} برگرداند):
+python3 skills/swarm-teamwork/scripts/swarm_client.py --ssh swarm@<VPS_IP> --password "<SWARM_SSH_PASSWORD>" ping
 ```
 
 <div dir="rtl">

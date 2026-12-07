@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdlib client for Cloud Swarm Hub over Locked SSH-RPC or HTTP."""
+"""Zero-dependency stdlib client for Cloud Swarm Hub over Locked SSH-RPC (Password or Key) or HTTP."""
 
 from __future__ import annotations
 
@@ -9,17 +9,25 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 
-def _ssh_base_args(target: str, key: str | None, port: int) -> list[str]:
+def build_ssh_command_and_env(
+    target: str,
+    remote_cmd: str,
+    key: str | None = None,
+    password: str | None = None,
+    port: int = 22,
+    askpass_script: Path | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Build OpenSSH argv + env supporting zero-dependency password auth via SSH_ASKPASS."""
     cmd = [
         "ssh",
-        "-o",
-        "BatchMode=yes",
         "-o",
         "StrictHostKeyChecking=accept-new",
         "-o",
@@ -31,30 +39,73 @@ def _ssh_base_args(target: str, key: str | None, port: int) -> list[str]:
         "-p",
         str(port),
     ]
-    if key:
-        cmd.extend(["-i", key])
-    cmd.append(target)
-    return cmd
+    env = os.environ.copy()
+
+    if password and not key:
+        cmd.extend(
+            [
+                "-o",
+                "BatchMode=no",
+                "-o",
+                "PubkeyAuthentication=no",
+                "-o",
+                "PreferredAuthentications=password",
+                "-o",
+                "NumberOfPasswordPrompts=1",
+            ]
+        )
+        if askpass_script is not None:
+            env["SSH_ASKPASS"] = str(askpass_script)
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env.setdefault("DISPLAY", "none")
+            env["_SWARM_ASKPASS_SECRET"] = password
+    else:
+        cmd.extend(["-o", "BatchMode=yes"])
+        if key:
+            cmd.extend(["-i", key])
+
+    cmd.extend([target, remote_cmd])
+    return cmd, env
+
+
+def _write_askpass(tmp_dir: Path) -> Path:
+    script = tmp_dir / "askpass.sh"
+    script.write_text("#!/bin/sh\nprintf '%s\\n' \"$_SWARM_ASKPASS_SECRET\"\n", encoding="utf-8")
+    script.chmod(0o700)
+    return script
 
 
 def call_ssh(
     gate_args: list[str],
     target: str,
     key: str | None = None,
+    password: str | None = None,
     port: int = 22,
     stdin_payload: dict[str, Any] | None = None,
     timeout: float = 120.0,
 ) -> dict[str, Any]:
     remote_cmd = " ".join(shlex.quote(a) for a in gate_args)
-    cmd = _ssh_base_args(target, key, port) + [remote_cmd]
     stdin_str = json.dumps(stdin_payload, ensure_ascii=False) if stdin_payload is not None else None
-    proc = subprocess.run(
-        cmd,
-        input=stdin_str,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+
+    with tempfile.TemporaryDirectory(prefix="swarm_ssh_") as td:
+        askpass = _write_askpass(Path(td)) if (password and not key) else None
+        cmd, env = build_ssh_command_and_env(
+            target=target,
+            remote_cmd=remote_cmd,
+            key=key,
+            password=password,
+            port=port,
+            askpass_script=askpass,
+        )
+        proc = subprocess.run(
+            cmd,
+            input=stdin_str,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            start_new_session=bool(password and not key),
+        )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise RuntimeError(f"SSH-RPC failed (rc={proc.returncode}): {detail}")
@@ -86,18 +137,20 @@ def call_http(
 
 
 class SwarmClient:
-    """Unified client auto-selecting Locked SSH-RPC or HTTP mode."""
+    """Unified client auto-selecting Locked SSH-RPC (password or key) or HTTP mode."""
 
     def __init__(
         self,
         ssh_target: str | None = None,
         ssh_key: str | None = None,
+        ssh_password: str | None = None,
         ssh_port: int | None = None,
         hub_url: str | None = None,
         token: str | None = None,
     ) -> None:
         self.ssh_target = ssh_target or os.environ.get("SWARM_SSH_TARGET", "").strip() or None
         self.ssh_key = ssh_key or os.environ.get("SWARM_SSH_KEY", "").strip() or None
+        self.ssh_password = ssh_password or os.environ.get("SWARM_SSH_PASSWORD", "").strip() or None
         self.ssh_port = int(ssh_port or os.environ.get("SWARM_SSH_PORT", "22"))
         self.hub_url = hub_url or os.environ.get("SWARM_HUB_URL", "").strip() or None
         self.token = token or os.environ.get("SWARM_API_TOKEN", "dev-swarm-token").strip()
@@ -117,6 +170,7 @@ class SwarmClient:
                 gate_args=gate_args,
                 target=self.ssh_target,
                 key=self.ssh_key,
+                password=self.ssh_password,
                 port=self.ssh_port,
                 stdin_payload=body,
                 timeout=timeout,
@@ -133,9 +187,10 @@ class SwarmClient:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Cloud Swarm Hub Agent Client (SSH-RPC / HTTP)")
+    p = argparse.ArgumentParser(description="Cloud Swarm Hub Agent Client (SSH-RPC Password/Key or HTTP)")
     p.add_argument("--ssh", default=None, help="SSH target, e.g. swarm@203.0.113.10")
-    p.add_argument("--key", default=None, help="Path to SSH private key")
+    p.add_argument("--password", default=None, help="SSH password for locked swarm user (or SWARM_SSH_PASSWORD env)")
+    p.add_argument("--key", default=None, help="Optional path to SSH private key (or SWARM_SSH_KEY env)")
     p.add_argument("--port", type=int, default=None, help="SSH port (default 22)")
     p.add_argument("--hub-url", default=None, help="HTTP Hub URL (fallback if --ssh omitted)")
     p.add_argument("--token", default=None, help="SWARM_API_TOKEN for HTTP mode")
@@ -215,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     client = SwarmClient(
         ssh_target=args.ssh,
         ssh_key=args.key,
+        ssh_password=args.password,
         ssh_port=args.port,
         hub_url=args.hub_url,
         token=args.token,

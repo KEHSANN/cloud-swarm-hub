@@ -59,27 +59,21 @@ flowchart TD
 
 > **Fastest Way (1-Shot Auto-Bootstrap):** Want an AI agent to automatically deploy the VPS, lock SSH-RPC, verify security, print your secret Dashboard URL, and launch the Swarm in one go? Attach your VPS SSH key in a new chat and paste [`prompts/00_auto_bootstrap_vps.md`](prompts/00_auto_bootstrap_vps.md)!
 
-### Step 1 — Generate an Agent SSH Key Pair (One Time)
-On your computer, generate a dedicated SSH key pair for your AI agents (keep the private key safe; never commit it to Git):
-```bash
-ssh-keygen -t ed25519 -f ./swarm_agent_key -N "" -C "cloud-swarm-agent"
-```
-This creates `swarm_agent_key` (attach to agent chats) and `swarm_agent_key.pub` (authorize on your VPS).
-
-### Step 2 — Install Cloud Swarm Hub on Your Linux VPS (5 Minutes)
-Works on any low-spec Debian/Ubuntu VPS (no GPU, no domain/SSL needed):
+### Step 1 — Install Cloud Swarm Hub on Your Linux VPS (5 Minutes)
+Works on any low-spec Debian/Ubuntu VPS (no GPU, no domain/SSL needed). The installer automatically generates a random `SWARM_API_TOKEN`, a secret random `SWARM_DASHBOARD_PATH`, and a 24-character random `SWARM_SSH_PASSWORD` scoped **strictly** to the locked `swarm` user via OpenSSH `Match User swarm` + `ForceCommand` (your admin/`root` login stays key-only and agents have zero shell access):
 ```bash
 git clone https://github.com/KEHSANN/cloud-swarm-hub.git
 cd cloud-swarm-hub
-bash deploy/install_vps.sh --agent-pubkey /path/to/swarm_agent_key.pub
+bash deploy/install_vps.sh --host 0.0.0.0 --port 80
 ```
-Verify Locked SSH-RPC from anywhere:
+Read your generated credentials on the VPS:
+```bash
+sudo grep -E '^(SWARM_DASHBOARD_PATH|SWARM_API_TOKEN|SWARM_SSH_PASSWORD)=' /opt/swarm/.env
+```
+Verify Locked SSH-RPC using only the generated password (zero SSH key file needed):
 ```bash
 # Should return {"status": "ok", ...}
-ssh -i ./swarm_agent_key swarm@<VPS_IP> ping
-
-# Security verification: arbitrary shell command MUST fail with exit code 126
-ssh -i ./swarm_agent_key swarm@<VPS_IP> "ls /etc"
+python3 skills/swarm-teamwork/scripts/swarm_client.py --ssh swarm@<VPS_IP> --password "<SWARM_SSH_PASSWORD>" ping
 ```
 
 ### Step 3 — Connect Your Target Project Repository on the VPS (Enables Muse Codebase Snapshots & Auto-Branches)

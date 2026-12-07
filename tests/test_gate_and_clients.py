@@ -246,3 +246,23 @@ def test_secret_dashboard_path_stealth_mode(tmp_path: Path) -> None:
     assert tc.get(f"/{slug}/static/styles.css").status_code == 200
     assert tc.get(f"/{slug}/static/app.js").status_code == 200
 
+
+def test_ssh_password_askpass_command_builder(tmp_path: Path) -> None:
+    from swarm_client import _write_askpass, build_ssh_command_and_env
+
+    askpass = _write_askpass(tmp_path)
+    assert askpass.exists()
+    cmd, env = build_ssh_command_and_env(
+        target="swarm@203.0.113.10",
+        remote_cmd="ping",
+        password="RandPassword123456",
+        askpass_script=askpass,
+    )
+    assert "BatchMode=no" in cmd
+    assert "PreferredAuthentications=password" in cmd
+    assert "-i" not in cmd
+    assert env["SSH_ASKPASS"] == str(askpass)
+    assert env["SSH_ASKPASS_REQUIRE"] == "force"
+    assert env["_SWARM_ASKPASS_SECRET"] == "RandPassword123456"
+
+

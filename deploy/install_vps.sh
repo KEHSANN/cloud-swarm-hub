@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Idempotent Debian/Ubuntu VPS installer for Cloud Swarm Hub (Locked SSH-RPC + Secret-URL Dashboard + Systemd)
+# Idempotent Debian/Ubuntu VPS installer for Cloud Swarm Hub
+# Sets up: Locked `swarm` user (Password + optional Key, BOTH pinned to ForceCommand `bin-swarm-gate`),
+# Secret random Dashboard URL, and hardened Systemd service.
 set -euo pipefail
 
 APP_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,18 +32,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "[1/6] Ensuring system dependencies (git, python3-venv, sqlite3)..."
+echo "[1/7] Ensuring system dependencies (git, python3-venv, sqlite3, rsync)..."
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update -qq
 sudo apt-get install -y -qq git python3-venv python3-pip sqlite3 rsync
 
-echo "[2/6] Creating locked system user '${SWARM_USER}' (no password, no sudo)..."
+echo "[2/7] Creating locked system user '${SWARM_USER}' (no sudo, no interactive shell)..."
 if ! id "${SWARM_USER}" >/dev/null 2>&1; then
   sudo useradd --system --create-home --home-dir "${SWARM_HOME}" --shell /bin/sh "${SWARM_USER}"
-  sudo passwd -l "${SWARM_USER}" >/dev/null 2>&1 || true
 fi
 
-echo "[3/6] Syncing Cloud Swarm Hub application to ${SWARM_HOME}/app..."
+echo "[3/7] Syncing Cloud Swarm Hub application to ${SWARM_HOME}/app..."
 sudo mkdir -p "${SWARM_HOME}/app" "${SWARM_HOME}/data" "${SWARM_HOME}/worktrees" "${SWARM_HOME}/repo" "${SWARM_HOME}/.ssh"
 sudo rsync -a --delete \
   --exclude '.venv' \
@@ -51,20 +52,22 @@ sudo rsync -a --delete \
   --exclude '.env' \
   "${APP_SRC}/" "${SWARM_HOME}/app/"
 
-echo "[4/6] Creating Python virtualenv and installing dependencies..."
+echo "[4/7] Creating Python virtualenv and installing dependencies..."
 if [[ ! -x "${SWARM_HOME}/.venv/bin/python" ]]; then
   sudo python3 -m venv "${SWARM_HOME}/.venv"
 fi
 sudo "${SWARM_HOME}/.venv/bin/pip" install -q --upgrade pip
 sudo "${SWARM_HOME}/.venv/bin/pip" install -q -r "${SWARM_HOME}/app/requirements.txt"
 
-echo "[5/6] Configuring environment, secret random dashboard URL, and Locked SSH-RPC..."
+echo "[5/7] Generating random credentials (API Token, Secret Dashboard URL, Locked Agent SSH Password)..."
 if [[ ! -f "${SWARM_HOME}/.env" ]]; then
   TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
   DASH_SLUG="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  SWARM_PASS="$(python3 -c 'import secrets, string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(24)))')"
   sudo tee "${SWARM_HOME}/.env" >/dev/null <<EOF
 SWARM_API_TOKEN=${TOKEN}
 SWARM_DASHBOARD_PATH=${DASH_SLUG}
+SWARM_SSH_PASSWORD=${SWARM_PASS}
 SWARM_HOST=${SWARM_HOST_ARG}
 SWARM_PORT=${SWARM_PORT_ARG}
 SWARM_DB_PATH=${SWARM_HOME}/data/swarm.db
@@ -75,14 +78,21 @@ SWARM_BASE_BRANCH=main
 SWARM_AUTO_PUSH=0
 EOF
 else
-  # Ensure SWARM_DASHBOARD_PATH exists on upgrades
   if ! sudo grep -q '^SWARM_DASHBOARD_PATH=' "${SWARM_HOME}/.env"; then
     DASH_SLUG="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
     echo "SWARM_DASHBOARD_PATH=${DASH_SLUG}" | sudo tee -a "${SWARM_HOME}/.env" >/dev/null
   fi
+  if ! sudo grep -q '^SWARM_SSH_PASSWORD=' "${SWARM_HOME}/.env"; then
+    SWARM_PASS="$(python3 -c 'import secrets, string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(24)))')"
+    echo "SWARM_SSH_PASSWORD=${SWARM_PASS}" | sudo tee -a "${SWARM_HOME}/.env" >/dev/null
+  fi
 fi
 
-# Wrapper script invoked by SSH ForcedCommand
+# Apply the generated random password strictly to the locked `swarm` account
+LIVE_SWARM_PASS="$(sudo grep '^SWARM_SSH_PASSWORD=' "${SWARM_HOME}/.env" | cut -d= -f2)"
+echo "${SWARM_USER}:${LIVE_SWARM_PASS}" | sudo chpasswd
+
+# Wrapper script invoked by SSH ForceCommand
 sudo tee "${SWARM_HOME}/bin-swarm-gate" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
@@ -108,7 +118,32 @@ if [[ -f "${SWARM_HOME}/.ssh/authorized_keys" ]]; then
 fi
 sudo chmod 600 "${SWARM_HOME}/.env"
 
-echo "[6/6] Installing and starting systemd service 'swarm-hub'..."
+echo "[6/7] Configuring scoped OpenSSH ForceCommand + PasswordAuthentication ONLY for user '${SWARM_USER}'..."
+sudo mkdir -p /etc/ssh/sshd_config.d
+sudo tee /etc/ssh/sshd_config.d/99-swarm.conf >/dev/null <<EOF
+# Managed by Cloud Swarm Hub:
+# Allows password or key auth strictly for the locked '${SWARM_USER}' user,
+# while ForceCommand blocks all interactive shells and arbitrary commands.
+Match User ${SWARM_USER}
+    PasswordAuthentication yes
+    KbdInteractiveAuthentication no
+    PubkeyAuthentication yes
+    ForceCommand ${SWARM_HOME}/bin-swarm-gate
+    AllowTcpForwarding no
+    X11Forwarding no
+    AllowAgentForwarding no
+    PermitTTY no
+EOF
+sudo chmod 644 /etc/ssh/sshd_config.d/99-swarm.conf
+
+# Ensure main sshd_config includes sshd_config.d
+if ! sudo grep -Eq '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
+  sudo sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+fi
+sudo sshd -t
+sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd
+
+echo "[7/7] Installing and starting systemd service 'swarm-hub'..."
 sudo cp "${SWARM_HOME}/app/deploy/swarm-hub.service" /etc/systemd/system/swarm-hub.service
 sudo systemctl daemon-reload
 sudo systemctl enable swarm-hub.service
@@ -126,4 +161,4 @@ if [[ "${LIVE_PORT}" == "80" ]]; then
 else
   echo "Dashboard URL: http://${PUBLIC_IP}:${LIVE_PORT}/${LIVE_SLUG}"
 fi
-echo "Test Locked SSH-RPC: ssh -i <key> ${SWARM_USER}@${PUBLIC_IP} ping"
+echo "Agent SSH User: ${SWARM_USER}@${PUBLIC_IP} (Password-auth + ForceCommand enabled)"

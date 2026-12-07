@@ -191,6 +191,7 @@ def push_workspace(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Muse full-coding workspace pull/push tool")
     parser.add_argument("--ssh", default=None)
+    parser.add_argument("--password", default=None)
     parser.add_argument("--key", default=None)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--hub-url", default=None)
@@ -217,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     client = SwarmClient(
         ssh_target=args.ssh,
         ssh_key=args.key,
+        ssh_password=args.password,
         ssh_port=args.port,
         hub_url=args.hub_url,
         token=args.token,

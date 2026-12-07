@@ -9,8 +9,8 @@ Connect this session to the **Cloud Swarm Hub** and operate as a disciplined mem
 
 ## 1. Environment Variables
 Before running scripts, verify connection variables (SSH-RPC is default; HTTP is optional):
-- SSH mode (recommended): `SWARM_SSH_TARGET` (e.g. `swarm@<VPS_IP>`), `SWARM_SSH_KEY` (path to SSH private key), optional `SWARM_SSH_PORT` (default `22`).
-- HTTP mode (optional): `SWARM_HUB_URL` (e.g. `http://127.0.0.1:8000`), `SWARM_API_TOKEN`.
+- SSH mode (recommended, **zero key file needed**): `SWARM_SSH_TARGET` (e.g. `swarm@<VPS_IP>`), `SWARM_SSH_PASSWORD` (generated random password for the locked `swarm` user) — or optionally `SWARM_SSH_KEY` (path to SSH private key), `SWARM_SSH_PORT` (default `22`).
+- HTTP mode (optional): `SWARM_HUB_URL` (e.g. `http://<VPS_IP>`), `SWARM_API_TOKEN`.
 - Identity: `SWARM_AGENT_ID` (e.g. `ag-1`, `ag-2`, `muse-1`, `muse-2`), `SWARM_PROVIDER` (`antigravity` | `gemini` | `muse` | `claude`), `SWARM_ROLE` (`auto` | `coordinator` | `coder` | `verifier`).
 
 ## 2. Bootstrap (Run Once on Join)
